@@ -93,8 +93,17 @@ function search(board, limit, random) {
   return { count, solution };
 }
 
-// Keep this generator stable so existing seed URLs continue to work.
-export function generatePuzzle(seed) {
+// Shared links are `?v=<version>&seed=<seed>`; a link without `v` is version 1.
+// Version 1 must keep producing the same puzzle for every seed, and
+// test/sudoku.test.mjs pins its output. To change how puzzles are made, add a
+// new version alongside it rather than editing this one.
+export const GENERATOR_VERSION = 1;
+export const SUPPORTED_VERSIONS = [1];
+
+export function generatePuzzle(seed, version = GENERATOR_VERSION) {
+  if (!SUPPORTED_VERSIONS.includes(version)) {
+    throw new RangeError(`Unsupported puzzle version: ${version}`);
+  }
   const random = seededRandom(seed);
   const { solution } = search(Array(81).fill(0), 1, random);
   const givens = [...solution];

@@ -103,10 +103,7 @@ h1 {
   padding: 0;
 }
 .cell[aria-readonly="true"] { color: var(--ink); font-weight: 700; }
-.cell:nth-child(3n):not(:last-child), .board-row:nth-child(3n):not(:last-child) .cell {
-  border-color: var(--ink);
-}
-.cell:nth-child(3n):not(:last-child) { border-right-width: 2px; border-bottom-color: var(--line); }
+.cell:nth-child(3n):not(:last-child) { border-right: 2px solid var(--ink); }
 .board-row:nth-child(3n):not(:last-child) .cell { border-bottom: 2px solid var(--ink); }
 .cell:last-child { border-right-width: 0; }
 .board-row:last-child .cell { border-bottom-width: 0; }

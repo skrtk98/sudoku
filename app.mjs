@@ -1,4 +1,6 @@
-import { generatePuzzle, rowOf, columnOf, boxOf } from "./sudoku.mjs";
+import {
+  generatePuzzle, rowOf, columnOf, boxOf, GENERATOR_VERSION, SUPPORTED_VERSIONS,
+} from "./sudoku.mjs";
 
 const board = document.querySelector("#board");
 const keypad = document.querySelector("#keypad");
@@ -21,12 +23,23 @@ const cells = Array.from({ length: 81 }, (_, index) => {
   cell.type = "button";
   cell.className = "cell";
   cell.setAttribute("role", "gridcell");
-  cell.addEventListener("focus", () => select(index));
-  cell.addEventListener("click", () => select(index));
+  cell.addEventListener("focus", () => {
+    if (selected !== index) select(index);
+  });
+  // Safari does not focus a button on click, and the board only hears keys
+  // while one of its cells has focus, so focus the cell explicitly.
+  cell.addEventListener("click", () => {
+    if (document.activeElement === cell) select(index);
+    else cell.focus();
+  });
   rows[rowOf(index)].append(cell);
   return cell;
 });
 
+const STORAGE_KEY = "sudoku-progress";
+const SAVED_GAMES_LIMIT = 30;
+
+let gameKey;
 let puzzle;
 let values;
 let marks;
@@ -40,28 +53,110 @@ function freshSeed() {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+function readSavedGames() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSavedGames(games) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(games));
+  } catch {
+    // Storage can be full, blocked or unavailable; the game still works.
+  }
+}
+
+function isCellIndex(index) {
+  return Number.isInteger(index) && index >= 0 && index < 81;
+}
+
+function isDigit(value) {
+  return Number.isInteger(value) && value >= 0 && value <= 9;
+}
+
+function isMark(mark) {
+  return Number.isInteger(mark) && (mark & ~0b1111111110) === 0;
+}
+
+function isValidProgress(game) {
+  if (!game || !Array.isArray(game.values) || !Array.isArray(game.marks) ||
+    !Array.isArray(game.history) || game.values.length !== 81 || game.marks.length !== 81) {
+    return false;
+  }
+  const fitsPuzzle = (value, index) =>
+    isDigit(value) && (!puzzle.givens[index] || value === puzzle.givens[index]);
+  return game.values.every(fitsPuzzle) &&
+    game.marks.every(isMark) &&
+    game.history.every((entry) => entry && isCellIndex(entry.index) && !puzzle.givens[entry.index] &&
+      isDigit(entry.value) && isMark(entry.mark));
+}
+
+function saveProgress() {
+  const games = readSavedGames();
+  if (history.length === 0) {
+    delete games[gameKey];
+  } else {
+    games[gameKey] = { values, marks, history, updated: Date.now() };
+    const oldest = Object.keys(games)
+      .sort((first, second) => (games[second]?.updated ?? 0) - (games[first]?.updated ?? 0))
+      .slice(SAVED_GAMES_LIMIT);
+    for (const key of oldest) delete games[key];
+  }
+  writeSavedGames(games);
+}
+
 function loadGame(create = false) {
   const url = new URL(location.href);
   let seed = url.searchParams.get("seed");
-  if (create || !seed) {
+  const versionParam = url.searchParams.get("v");
+  let version = versionParam === null ? 1 : Number(versionParam);
+  const unsupported = Boolean(seed) && !SUPPORTED_VERSIONS.includes(version);
+  if (create || !seed || unsupported) {
     seed = freshSeed();
+    version = GENERATOR_VERSION;
     url.searchParams.set("seed", seed);
+    url.searchParams.set("v", String(version));
     if (create) window.history.pushState(null, "", url);
     else window.history.replaceState(null, "", url);
   }
-  puzzle = generatePuzzle(seed);
-  reset();
+  gameKey = `${version}:${seed}`;
+  puzzle = generatePuzzle(seed, version);
+
+  const saved = readSavedGames()[gameKey];
+  if (isValidProgress(saved)) {
+    startGame(saved);
+  } else {
+    startGame();
+  }
+  if (unsupported) {
+    status.textContent = "このリンクの問題はこのバージョンでは開けないため、新しい問題を用意しました。";
+  }
 }
 
-function reset() {
-  values = [...puzzle.givens];
-  marks = Array(81).fill(0);
+function startGame(saved) {
+  values = saved ? [...saved.values] : [...puzzle.givens];
+  marks = saved ? [...saved.marks] : Array(81).fill(0);
+  history = saved ? saved.history.map(({ index, value, mark }) => ({ index, value, mark })) : [];
   selected = values.indexOf(0);
-  history = [];
+  if (selected === -1) selected = puzzle.givens.indexOf(0);
   noteMode = false;
-  status.textContent = "";
   render();
+  updateStatus();
   if (board.contains(document.activeElement)) cells[selected].focus();
+}
+
+function updateStatus() {
+  if (solved) status.textContent = "完成！おめでとうございます。";
+  else if (values.every(Boolean)) status.textContent = "同じ列・行・ブロックで数字が重複しています。";
+  else status.textContent = "";
+}
+
+function focusSelected() {
+  cells[selected].focus();
 }
 
 function related(first, second) {
@@ -129,17 +224,19 @@ function enterDigit(digit) {
   history.push({ index: selected, value, mark });
   values[selected] = nextValue;
   marks[selected] = nextMark;
+  saveProgress();
   render();
-  if (solved) status.textContent = "完成！おめでとうございます。";
-  else if (values.every(Boolean)) status.textContent = "同じ列・行・ブロックで数字が重複しています。";
-  else status.textContent = "";
+  updateStatus();
 }
 
 for (const digit of digits) {
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = digit;
-  button.addEventListener("click", () => enterDigit(digit));
+  button.addEventListener("click", () => {
+    enterDigit(digit);
+    focusSelected();
+  });
   keypad.append(button);
 }
 
@@ -170,21 +267,28 @@ undo.addEventListener("click", () => {
   const { index, value, mark } = history.pop();
   values[index] = value;
   marks[index] = mark;
-  status.textContent = "";
-  cells[index].focus();
+  saveProgress();
   select(index);
+  updateStatus();
+  focusSelected();
 });
 erase.addEventListener("click", () => {
   enterDigit(0);
-  cells[selected].focus();
+  focusSelected();
 });
 notes.addEventListener("click", () => {
   noteMode = !noteMode;
   render();
+  focusSelected();
 });
 
 document.querySelector("#new-game").addEventListener("click", () => loadGame(true));
-document.querySelector("#reset").addEventListener("click", reset);
+document.querySelector("#reset").addEventListener("click", () => {
+  if (history.length && !window.confirm("入力した数字とメモをすべて消して、最初からやり直しますか？")) return;
+  history = [];
+  saveProgress();
+  startGame();
+});
 document.querySelector("#share").addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(location.href);
