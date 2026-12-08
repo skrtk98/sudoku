@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { generatePuzzle, rowOf, columnOf, boxOf } from "../sudoku.mjs";
+import {
+  generatePuzzle, rowOf, columnOf, boxOf, DIFFICULTIES, GENERATOR_VERSION,
+} from "../sudoku.mjs";
+import { gradePuzzle, solveLogically } from "../logic.mjs";
 
-// Version 1 puzzles that links already in circulation depend on. If this test
-// fails, the generator changed and old `?seed=` links now open different
-// puzzles: restore the old behaviour and add a new version instead.
+// Puzzles that links already in circulation depend on. If one of these tests
+// fails, the generator changed and old links now open different puzzles:
+// restore the old behaviour and add a new version instead.
 const VERSION_1 = {
   sunday: [
     "300849601000062034000050000006007200000986000895400703001000400649010000537000000",
@@ -24,33 +27,119 @@ const VERSION_1 = {
   ],
 };
 
+const VERSION_2 = {
+  easy: {
+    sunday: [
+      "603000040584039000107000820000080001902005000030067052700004305000790200260503974",
+      "623871549584239167197456823456382791972145638831967452719624385345798216268513974",
+    ],
+    数独: [
+      "003070065701800940009000703000152400040007509070069018315040000090210004080003600",
+      "823974165751836942469521783938152476146387529572469318315648297697215834284793651",
+    ],
+  },
+  medium: {
+    sunday: [
+      "540000100000000402100006700900050070207030001010000000075008000060002000002043060",
+      "549827136786315492123496758938251674257634981614789325475968213361572849892143567",
+    ],
+    数独: [
+      "000008000003960070502403000105200000000150860306090000000000102040000009031000000",
+      "794518326813962574562473981185236497429157863376894215658749132247381659931625748",
+    ],
+  },
+  hard: {
+    sunday: [
+      "200810040706000050080000900350040000904002000600007300002000030000201508000004700",
+      "293815647746923851185476923358149276974632185621587394512768439437291568869354712",
+    ],
+    数独: [
+      "100820009000000600050400003040000260002510000900000008801000400000000300704900005",
+      "163825749478139652259476183345798261682513974917642538821357496596284317734961825",
+    ],
+  },
+};
+
+const LEVEL_OF = { easy: 1, medium: 2, hard: 3 };
+
+function assertValidSolution({ givens, solution }) {
+  for (const group of [rowOf, columnOf, boxOf]) {
+    for (let unit = 0; unit < 9; unit++) {
+      const digits = solution.filter((_, cell) => group(cell) === unit).sort();
+      assert.deepEqual(digits, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    }
+  }
+  givens.forEach((digit, cell) => {
+    if (digit) assert.equal(digit, solution[cell]);
+  });
+}
+
 test("version 1 keeps producing the same puzzle for each seed", () => {
   for (const [seed, [givens, solution]] of Object.entries(VERSION_1)) {
-    const puzzle = generatePuzzle(seed, 1);
+    const puzzle = generatePuzzle(seed, { version: 1 });
     assert.equal(puzzle.givens.join(""), givens, `givens for seed ${seed}`);
     assert.equal(puzzle.solution.join(""), solution, `solution for seed ${seed}`);
   }
 });
 
-test("the default version is version 1", () => {
-  assert.deepEqual(generatePuzzle("sunday"), generatePuzzle("sunday", 1));
-});
-
-test("an unknown version is rejected", () => {
-  assert.throws(() => generatePuzzle("sunday", 2), RangeError);
-});
-
-test("solutions are valid and agree with the givens", () => {
-  for (let index = 0; index < 50; index++) {
-    const { givens, solution } = generatePuzzle(`check-${index}`);
-    for (const group of [rowOf, columnOf, boxOf]) {
-      for (let unit = 0; unit < 9; unit++) {
-        const digits = solution.filter((_, cell) => group(cell) === unit).sort();
-        assert.deepEqual(digits, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
-      }
+test("version 2 keeps producing the same puzzle for each seed and difficulty", () => {
+  for (const [difficulty, seeds] of Object.entries(VERSION_2)) {
+    for (const [seed, [givens, solution]] of Object.entries(seeds)) {
+      const puzzle = generatePuzzle(seed, { version: 2, difficulty });
+      assert.equal(puzzle.givens.join(""), givens, `${difficulty} givens for seed ${seed}`);
+      assert.equal(puzzle.solution.join(""), solution, `${difficulty} solution for seed ${seed}`);
     }
-    givens.forEach((digit, cell) => {
-      if (digit) assert.equal(digit, solution[cell]);
+  }
+});
+
+test("new puzzles use version 2 and medium difficulty by default", () => {
+  assert.equal(GENERATOR_VERSION, 2);
+  assert.deepEqual(generatePuzzle("sunday"), generatePuzzle("sunday", { version: 2, difficulty: "medium" }));
+});
+
+test("an unknown version or difficulty is rejected", () => {
+  assert.throws(() => generatePuzzle("sunday", { version: 3 }), RangeError);
+  assert.throws(() => generatePuzzle("sunday", { version: 2, difficulty: "expert" }), RangeError);
+});
+
+test("version 1 solutions are valid and agree with the givens", () => {
+  for (let index = 0; index < 50; index++) {
+    assertValidSolution(generatePuzzle(`check-${index}`, { version: 1 }));
+  }
+});
+
+test("version 2 puzzles match their difficulty and need no guessing", () => {
+  for (const difficulty of DIFFICULTIES) {
+    for (let index = 0; index < 15; index++) {
+      const puzzle = generatePuzzle(`grade-${index}`, { version: 2, difficulty });
+      assertValidSolution(puzzle);
+      assert.equal(gradePuzzle(puzzle.givens), LEVEL_OF[difficulty], `${difficulty} seed grade-${index}`);
+      // Logic alone reaches the stored solution, so it is the only one.
+      assert.deepEqual(solveLogically(puzzle.givens).values, puzzle.solution);
+    }
+  }
+});
+
+test("easier techniques alone cannot finish harder puzzles", () => {
+  for (let index = 0; index < 5; index++) {
+    const medium = generatePuzzle(`limit-${index}`, { version: 2, difficulty: "medium" });
+    assert.equal(solveLogically(medium.givens, 1).solved, false);
+    const hard = generatePuzzle(`limit-${index}`, { version: 2, difficulty: "hard" });
+    assert.equal(solveLogically(hard.givens, 2).solved, false);
+  }
+});
+
+test("the solver never places a wrong digit, even when it gets stuck", () => {
+  // Version 1 puzzles include ones that need guessing, which push every
+  // technique as far as it goes before the solver gives up.
+  let stuck = 0;
+  for (let index = 0; index < 200; index++) {
+    const { givens, solution } = generatePuzzle(`s${index}`, { version: 1 });
+    const { solved, values } = solveLogically(givens);
+    if (!solved) stuck++;
+    values.forEach((digit, cell) => {
+      if (digit) assert.equal(digit, solution[cell], `seed s${index}, cell ${cell}`);
     });
   }
+  assert.ok(stuck > 0, "expected some puzzles that logic alone cannot finish");
 });
