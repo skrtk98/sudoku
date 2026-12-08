@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f5ef">
+  <title>数独日和</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wordmark"><span class="mark" aria-hidden="true"></span>数独日和</div>
+    <button id="share" class="share" type="button">リンクをコピー</button>
+  </header>
+
+  <main>
+    <aside class="intro">
+      <h1>数独</h1>
+      <p>縦・横・3×3 のブロックに<br>1 から 9 をひとつずつ。</p>
+      <button id="new-game" class="primary" type="button">新しい問題 <span aria-hidden="true">↗</span></button>
+      <button id="reset" class="quiet" type="button">最初からやり直す</button>
+    </aside>
+
+    <section class="game" aria-label="数独のゲーム">
+      <div class="board-header">
+        <span>パズル</span>
+        <span id="remaining"></span>
+      </div>
+      <div id="board" class="board" role="grid" aria-label="数独の盤面"></div>
+      <div id="keypad" class="keypad" aria-label="数字を入力"></div>
+      <div class="actions">
+        <button id="undo" type="button"><span aria-hidden="true">↶</span> 元に戻す</button>
+        <button id="erase" type="button"><span aria-hidden="true">×</span> 消す</button>
+        <button id="notes" type="button" aria-pressed="false"><span aria-hidden="true">✎</span> メモ</button>
+      </div>
+      <p id="status" class="status" role="status"></p>
+    </section>
+  </main>
+</body>
+</html>
