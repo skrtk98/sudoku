@@ -1,6 +1,8 @@
 import {
   generatePuzzle, rowOf, columnOf, boxOf, GENERATOR_VERSION, SUPPORTED_VERSIONS,
+  DIFFICULTIES, DEFAULT_DIFFICULTY,
 } from "./sudoku.mjs";
+import { gradePuzzle } from "./logic.mjs";
 
 const board = document.querySelector("#board");
 const keypad = document.querySelector("#keypad");
@@ -9,6 +11,9 @@ const remaining = document.querySelector("#remaining");
 const undo = document.querySelector("#undo");
 const erase = document.querySelector("#erase");
 const notes = document.querySelector("#notes");
+const resetButton = document.querySelector("#reset");
+const levelLabel = document.querySelector("#level");
+const difficultyButtons = [...document.querySelectorAll("[data-difficulty]")];
 const digits = Array.from({ length: 9 }, (_, index) => index + 1);
 const rows = digits.map(() => {
   const row = document.createElement("div");
@@ -37,9 +42,15 @@ const cells = Array.from({ length: 81 }, (_, index) => {
 });
 
 const STORAGE_KEY = "sudoku-progress";
+const DIFFICULTY_KEY = "sudoku-difficulty";
 const SAVED_GAMES_LIMIT = 30;
+const LEVEL_LABELS = { 1: "かんたん", 2: "ふつう", 3: "むずかしい" };
 
 let gameKey;
+let difficulty;
+let loading = false;
+let loadingTimer;
+let requestId = 0;
 let puzzle;
 let values;
 let marks;
@@ -68,6 +79,70 @@ function writeSavedGames(games) {
   } catch {
     // Storage can be full, blocked or unavailable; the game still works.
   }
+}
+
+function readDifficulty() {
+  try {
+    const saved = localStorage.getItem(DIFFICULTY_KEY);
+    return DIFFICULTIES.includes(saved) ? saved : DEFAULT_DIFFICULTY;
+  } catch {
+    return DEFAULT_DIFFICULTY;
+  }
+}
+
+function writeDifficulty(value) {
+  try {
+    localStorage.setItem(DIFFICULTY_KEY, value);
+  } catch {
+    // Remembering the choice is only a convenience.
+  }
+}
+
+function buildPuzzle({ seed, version, difficulty }) {
+  const puzzle = generatePuzzle(seed, { version, difficulty });
+  return { puzzle, level: gradePuzzle(puzzle.givens) };
+}
+
+let worker = null;
+let workerRequestId = 0;
+const workerRequests = new Map();
+
+try {
+  worker = new Worker(new URL("./worker.mjs", import.meta.url), { type: "module" });
+  worker.addEventListener("message", ({ data }) => {
+    workerRequests.get(data.id)?.resolve(data);
+    workerRequests.delete(data.id);
+  });
+  // If the worker cannot start, build puzzles on the page instead.
+  worker.addEventListener("error", () => {
+    worker = null;
+    for (const { request, resolve } of workerRequests.values()) resolve(buildPuzzle(request));
+    workerRequests.clear();
+  });
+} catch {
+  worker = null;
+}
+
+function requestPuzzle(request) {
+  if (!worker) return Promise.resolve(buildPuzzle(request));
+  return new Promise((resolve) => {
+    const id = ++workerRequestId;
+    workerRequests.set(id, { request, resolve });
+    worker.postMessage({ id, ...request });
+  });
+}
+
+function setLoading(value) {
+  loading = value;
+  board.classList.toggle("loading", value);
+  board.setAttribute("aria-busy", String(value));
+  clearTimeout(loadingTimer);
+  // Only mention the wait when it is long enough to notice.
+  // When loading ends, the caller starts the new game, which renders it.
+  if (!value) return;
+  loadingTimer = setTimeout(() => { status.textContent = "問題を作っています…"; }, 150);
+  if (puzzle) render();
+  else for (const button of [...keypad.children, undo, erase, notes, resetButton]) button.disabled = true;
 }
 
 function isCellIndex(index) {
@@ -109,22 +184,42 @@ function saveProgress() {
   writeSavedGames(games);
 }
 
-function loadGame(create = false) {
+// Opens the puzzle named by the URL, or a new one when `create` is set or the
+// URL names none. `wanted` is the difficulty for a new puzzle.
+async function loadGame(create = false, wanted = difficulty ?? readDifficulty()) {
   const url = new URL(location.href);
   let seed = url.searchParams.get("seed");
   const versionParam = url.searchParams.get("v");
   let version = versionParam === null ? 1 : Number(versionParam);
-  const unsupported = Boolean(seed) && !SUPPORTED_VERSIONS.includes(version);
+  // Version 1 puzzles have no difficulty setting.
+  let level = version === 1 ? null : url.searchParams.get("d") ?? DEFAULT_DIFFICULTY;
+  const unsupported = Boolean(seed) &&
+    !(SUPPORTED_VERSIONS.includes(version) && (version === 1 || DIFFICULTIES.includes(level)));
   if (create || !seed || unsupported) {
     seed = freshSeed();
     version = GENERATOR_VERSION;
+    level = wanted;
     url.searchParams.set("seed", seed);
     url.searchParams.set("v", String(version));
+    url.searchParams.set("d", level);
     if (create) window.history.pushState(null, "", url);
     else window.history.replaceState(null, "", url);
   }
-  gameKey = `${version}:${seed}`;
-  puzzle = generatePuzzle(seed, version);
+
+  const id = ++requestId;
+  setLoading(true);
+  const built = await requestPuzzle({ seed, version, difficulty: level ?? undefined });
+  // A later request (another click, or Back) replaced this one.
+  if (id !== requestId) return;
+
+  puzzle = built.puzzle;
+  difficulty = level;
+  gameKey = version === 1 ? `1:${seed}` : `${version}:${level}:${seed}`;
+  levelLabel.textContent = LEVEL_LABELS[built.level] ?? "とてもむずかしい";
+  for (const button of difficultyButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.difficulty === difficulty));
+  }
+  setLoading(false);
 
   const saved = readSavedGames()[gameKey];
   if (isValidProgress(saved)) {
@@ -168,6 +263,7 @@ function related(first, second) {
 function render() {
   solved = values.every((value, index) => value === puzzle.solution[index]);
   const selectedValue = values[selected];
+  const locked = solved || loading;
   for (const [index, cell] of cells.entries()) {
     const value = values[index];
     const given = Boolean(puzzle.givens[index]);
@@ -200,11 +296,12 @@ function render() {
   }
 
   remaining.textContent = `残り ${values.filter((value) => !value).length} マス`;
-  undo.disabled = history.length === 0;
-  erase.disabled = solved || Boolean(puzzle.givens[selected]) || !(values[selected] || marks[selected]);
-  notes.disabled = solved;
+  undo.disabled = loading || history.length === 0;
+  resetButton.disabled = loading || history.length === 0;
+  erase.disabled = locked || Boolean(puzzle.givens[selected]) || !(values[selected] || marks[selected]);
+  notes.disabled = locked;
   notes.setAttribute("aria-pressed", String(noteMode));
-  for (const button of keypad.children) button.disabled = solved;
+  for (const button of keypad.children) button.disabled = locked;
 }
 
 function select(index) {
@@ -213,7 +310,7 @@ function select(index) {
 }
 
 function enterDigit(digit) {
-  if (solved || puzzle.givens[selected]) return;
+  if (loading || solved || puzzle.givens[selected]) return;
   const value = values[selected];
   const mark = marks[selected];
   if (digit && noteMode && value) return;
@@ -282,12 +379,19 @@ notes.addEventListener("click", () => {
   focusSelected();
 });
 
+for (const button of difficultyButtons) {
+  button.addEventListener("click", () => {
+    writeDifficulty(button.dataset.difficulty);
+    loadGame(true, button.dataset.difficulty);
+  });
+}
 document.querySelector("#new-game").addEventListener("click", () => loadGame(true));
-document.querySelector("#reset").addEventListener("click", () => {
-  if (history.length && !window.confirm("入力した数字とメモをすべて消して、最初からやり直しますか？")) return;
+resetButton.addEventListener("click", () => {
+  if (!window.confirm("入力した数字とメモをすべて消して、最初からやり直しますか？")) return;
   history = [];
   saveProgress();
   startGame();
+  focusSelected();
 });
 document.querySelector("#share").addEventListener("click", async () => {
   try {

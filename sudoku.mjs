@@ -1,3 +1,5 @@
+import { gradePuzzle, solveLogically } from "./logic.mjs";
+
 const ALL_DIGITS = 0b1111111110;
 const cells = Array.from({ length: 81 }, (_, index) => index);
 
@@ -93,17 +95,21 @@ function search(board, limit, random) {
   return { count, solution };
 }
 
-// Shared links are `?v=<version>&seed=<seed>`; a link without `v` is version 1.
-// Version 1 must keep producing the same puzzle for every seed, and
-// test/sudoku.test.mjs pins its output. To change how puzzles are made, add a
-// new version alongside it rather than editing this one.
-export const GENERATOR_VERSION = 1;
-export const SUPPORTED_VERSIONS = [1];
+// Shared links are `?v=<version>&seed=<seed>` (plus `&d=<difficulty>` from
+// version 2); a link without `v` is version 1. Each version must keep
+// producing the same puzzle for every seed, and test/sudoku.test.mjs pins
+// their output. To change how puzzles are made, add a new version alongside
+// the old ones rather than editing them.
+export const GENERATOR_VERSION = 2;
+export const SUPPORTED_VERSIONS = [1, 2];
+export const DIFFICULTIES = ["easy", "medium", "hard"];
+export const DEFAULT_DIFFICULTY = "medium";
 
-export function generatePuzzle(seed, version = GENERATOR_VERSION) {
-  if (!SUPPORTED_VERSIONS.includes(version)) {
-    throw new RangeError(`Unsupported puzzle version: ${version}`);
-  }
+const LEVEL_OF = { easy: 1, medium: 2, hard: 3 };
+// Easy puzzles keep a few extra givens so they stay quick to finish.
+const MIN_GIVENS = { easy: 36, medium: 0, hard: 0 };
+
+function generateVersion1(seed) {
   const random = seededRandom(seed);
   const { solution } = search(Array(81).fill(0), 1, random);
   const givens = [...solution];
@@ -118,4 +124,38 @@ export function generatePuzzle(seed, version = GENERATOR_VERSION) {
     if (remaining === 32) break;
   }
   return { givens, solution };
+}
+
+// Removes givens while the puzzle stays solvable by the techniques of the
+// target level, then keeps the result only if it really needs that level.
+// Every version 2 puzzle can be solved without guessing.
+function generateVersion2(seed, difficulty) {
+  const level = LEVEL_OF[difficulty];
+  const random = seededRandom(`2:${difficulty}:${seed}`);
+  for (;;) {
+    const { solution } = search(Array(81).fill(0), 1, random);
+    const givens = [...solution];
+    let remaining = 81;
+    for (const index of shuffle(cells, random)) {
+      if (remaining <= MIN_GIVENS[difficulty]) break;
+      givens[index] = 0;
+      if (!solveLogically(givens, level).solved) {
+        givens[index] = solution[index];
+        continue;
+      }
+      remaining--;
+    }
+    if (gradePuzzle(givens) === level) return { givens, solution };
+  }
+}
+
+export function generatePuzzle(seed, { version = GENERATOR_VERSION, difficulty = DEFAULT_DIFFICULTY } = {}) {
+  if (!SUPPORTED_VERSIONS.includes(version)) {
+    throw new RangeError(`Unsupported puzzle version: ${version}`);
+  }
+  if (version === 1) return generateVersion1(seed);
+  if (!DIFFICULTIES.includes(difficulty)) {
+    throw new RangeError(`Unsupported difficulty: ${difficulty}`);
+  }
+  return generateVersion2(seed, difficulty);
 }
